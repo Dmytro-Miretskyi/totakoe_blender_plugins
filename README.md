@@ -52,6 +52,25 @@ every object.
 Islands keep their real scale, so they can extend beyond the 0..1 range. Use
 the result with tiling textures.
 
+### Slope Overlay
+
+Colors faces in the viewport by their angle to the ground, similar to Blender's
+Face Orientation overlay. Materials, meshes and renders are not affected.
+
+| Class    | Default angle  | Default color |
+| -------- | -------------- | ------------- |
+| Moderate | below 35°      | green         |
+| Steep    | 35° up to 45°  | orange        |
+| Wall     | 45° and above  | red           |
+
+Turn it on with **Show Slopes** in the Toolset tab or **Slope Overlay** in the
+viewport's **Overlays** menu. The angles, colors and opacity are set in the
+add-on preferences and can also be changed in the Toolset tab; they apply to all
+files.
+
+The angle is measured in world space, with object transforms and modifiers
+applied. Faces that point down, such as ceilings, count as walls.
+
 ## Install
 
 In Blender, open **Edit > Preferences > Add-ons > ▾ > Install from Disk...** and

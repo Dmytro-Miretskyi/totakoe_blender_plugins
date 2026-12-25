@@ -6,13 +6,14 @@ in `ToolsetPreferences` and list it in `TOOLS`."""
 import bpy
 from bpy.props import BoolProperty
 
-from .tools import batch_export, mesh_name_sync, world_scale_uv
+from .tools import batch_export, mesh_name_sync, slope_overlay, world_scale_uv
 
 # Preference switch -> tool module.
 TOOLS = {
     "use_batch_export": batch_export,
     "use_mesh_name_sync": mesh_name_sync,
     "use_world_scale_uv": world_scale_uv,
+    "use_slope_overlay": slope_overlay,
 }
 
 _active = []  # switches of the tools that are registered now
@@ -38,7 +39,7 @@ def _update_tools(prefs, _context):
             _disable(switch)
 
 
-class ToolsetPreferences(bpy.types.AddonPreferences):
+class ToolsetPreferences(slope_overlay.SlopeOverlayPreferences, bpy.types.AddonPreferences):
     bl_idname = __package__
 
     use_batch_export: BoolProperty(
@@ -56,6 +57,11 @@ class ToolsetPreferences(bpy.types.AddonPreferences):
         description="Unwrap selected meshes by seams, axis-aligned and at world scale",
         default=True, update=_update_tools,
     )
+    use_slope_overlay: BoolProperty(
+        name="Slope Overlay",
+        description="Color faces in the viewport by slope: moderate, steep or wall",
+        default=True, update=_update_tools,
+    )
 
     def draw(self, context):
         layout = self.layout
@@ -63,6 +69,11 @@ class ToolsetPreferences(bpy.types.AddonPreferences):
         column = layout.column()
         for switch in TOOLS:
             column.prop(self, switch)
+
+        if self.use_slope_overlay:
+            box = layout.box()
+            box.label(text="Slope Overlay")
+            slope_overlay.draw_settings(box, self)
 
 
 def register():
