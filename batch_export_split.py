@@ -1,0 +1,553 @@
+bl_info = {
+    "name": "Batch Export: Split by Collection / Object (FBX, glTF)",
+    "author": "",
+    "version": (1, 0, 0),
+    "blender": (3, 6, 0),
+    "location": "File > Export > FBX Batch / glTF 2.0 Batch",
+    "description": "Export each collection or each object to its own FBX / GLB / glTF file",
+    "category": "Import-Export",
+}
+
+import ast
+import os
+import re
+
+import bpy
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.types import Operator
+from mathutils import Matrix
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+
+_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_filename(name):
+    name = _INVALID_CHARS.sub("_", name).strip(" .")
+    return name or "unnamed"
+
+
+def iter_parents(ob):
+    p = ob.parent
+    while p is not None:
+        yield p
+        p = p.parent
+
+
+def roots_of(objects):
+    """Objects in the list whose parent chain contains no other object of the list."""
+    objset = set(objects)
+    return [o for o in objects if not any(p in objset for p in iter_parents(o))]
+
+
+def operator_exists(idname):
+    module, name = idname.split(".")
+    try:
+        getattr(getattr(bpy.ops, module), name).get_rna_type()
+        return True
+    except (KeyError, AttributeError):
+        return False
+
+
+def filter_kwargs(idname, kwargs):
+    """Drop arguments the installed exporter version does not know about."""
+    module, name = idname.split(".")
+    rna = getattr(getattr(bpy.ops, module), name).get_rna_type()
+    valid = {p.identifier for p in rna.properties}
+    return {k: v for k, v in kwargs.items() if k in valid}
+
+
+# ---- Operator presets (the ones you save in the regular exporter) ---------
+
+# Keys that a preset must never override: the batch exporter controls them.
+_PRESET_SKIP = {
+    "filepath", "directory", "filename", "files", "filter_glob", "check_existing",
+    "use_selection", "use_visible", "use_active_collection",
+    "use_active_collection_with_nested", "use_active_scene", "collection",
+}
+
+_preset_items_cache = {}
+
+
+def _preset_files(op_id):
+    found = {}
+    for d in bpy.utils.preset_paths(f"operator/{op_id}/"):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in names:
+            if f.lower().endswith(".py"):
+                found.setdefault(os.path.splitext(f)[0], os.path.join(d, f))
+    return found
+
+
+def _preset_items(op_id):
+    items = [("NONE", "Custom (options below)", "Use the options shown below")]
+    for key in _preset_files(op_id):
+        items.append((key, bpy.path.display_name(key), f"Use the saved '{key}' exporter preset"))
+    # Blender needs Python to keep a reference to dynamic enum strings.
+    _preset_items_cache[op_id] = items
+    return items
+
+
+def read_preset(op_id, key):
+    path = _preset_files(op_id).get(key)
+    if not path:
+        return {}
+    out = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"\s*op\.(\w+)\s*=\s*(.+?)\s*$", line)
+            if not m or m.group(1) in _PRESET_SKIP:
+                continue
+            try:
+                out[m.group(1)] = ast.literal_eval(m.group(2))
+            except (ValueError, SyntaxError):
+                pass
+    return out
+
+
+# --------------------------------------------------------------------------
+# Shared batch logic
+# --------------------------------------------------------------------------
+
+class BatchExportBase:
+    exporter_idname = ""   # e.g. "export_scene.fbx"
+
+    directory: StringProperty(
+        name="Folder", subtype='DIR_PATH',
+        description="Folder the files are written to",
+    )
+    filter_folder: BoolProperty(default=True, options={'HIDDEN'})
+
+    batch_mode: EnumProperty(
+        name="Split By",
+        items=[
+            ('COLLECTION', "Collection", "Export each collection as a separate file"),
+            ('OBJECT', "Object", "Export each object as a separate file"),
+        ],
+        default='COLLECTION',
+    )
+    collection_scope: EnumProperty(
+        name="Collections",
+        items=[
+            ('TOP_LEVEL', "Top Level",
+             "One file per top-level collection, including the objects of its nested collections"),
+            ('ALL', "Every Collection",
+             "One file per collection at any depth, containing only the objects directly inside it"),
+        ],
+        default='TOP_LEVEL',
+    )
+    export_loose: BoolProperty(
+        name="Loose Objects File", default=True,
+        description="Also export objects sitting directly in the Scene Collection, "
+                    "to a file named after the scene",
+    )
+    include_children: BoolProperty(
+        name="Keep Hierarchies", default=True,
+        description="Export each top-level object together with its children in one file, "
+                    "instead of every object on its own",
+    )
+    only_selected: BoolProperty(
+        name="Selected Only", default=False,
+        description="Object mode: only selected objects. "
+                    "Collection mode: only collections that contain a selected object",
+    )
+    skip_hidden: BoolProperty(
+        name="Skip Hidden", default=True,
+        description="Ignore objects hidden in the viewport. When off, objects hidden with H "
+                    "or the monitor icon are temporarily unhidden for the export",
+    )
+    move_to_origin: BoolProperty(
+        name="Move to Origin", default=False,
+        description="Object mode: put each exported object at the world origin. "
+                    "Collection mode: shift by the collection's Instance Offset "
+                    "(Object Properties > Collections). The scene is restored afterwards",
+    )
+    name_prefix: StringProperty(name="Prefix", default="")
+    name_suffix: StringProperty(name="Suffix", default="")
+
+    # -- to be provided by subclasses
+    def exporter_kwargs(self):
+        raise NotImplementedError
+
+    def file_extension(self, kwargs):
+        raise NotImplementedError
+
+    def draw_exporter_options(self, layout):
+        pass
+
+    # -- UI -----------------------------------------------------------------
+    def invoke(self, context, event):
+        if not self.directory:
+            self.directory = os.path.dirname(bpy.data.filepath) or os.path.expanduser("~")
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        box = layout.box()
+        box.label(text="Batch", icon='FILE_FOLDER')
+        box.prop(self, "batch_mode")
+        if self.batch_mode == 'COLLECTION':
+            box.prop(self, "collection_scope")
+            box.prop(self, "export_loose")
+        else:
+            box.prop(self, "include_children")
+        box.prop(self, "only_selected")
+        box.prop(self, "skip_hidden")
+        box.prop(self, "move_to_origin")
+        box.prop(self, "name_prefix")
+        box.prop(self, "name_suffix")
+
+        box = layout.box()
+        box.label(text="Exporter", icon='EXPORT')
+        box.prop(self, "preset")
+        if self.preset == 'NONE':
+            self.draw_exporter_options(box)
+
+    # -- Gather what goes into which file -----------------------------------
+    def _usable(self, context, ob):
+        vl_obj = context.view_layer.objects.get(ob.name)
+        if vl_obj is None or vl_obj != ob:
+            return False  # not in this view layer (excluded collection, other scene...)
+        if self.skip_hidden and not ob.visible_get():
+            return False
+        return True
+
+    def gather_jobs(self, context):
+        """Return a list of (file_name, [objects], offset_or_None)."""
+        jobs = []
+        selected = set(context.selected_objects)
+
+        if self.batch_mode == 'OBJECT':
+            pool = context.selected_objects if self.only_selected else context.view_layer.objects
+            objs = [o for o in pool if self._usable(context, o)]
+            if self.include_children:
+                for root in roots_of(objs):
+                    members = [root] + [c for c in root.children_recursive if self._usable(context, c)]
+                    offset = root.matrix_world.translation.copy() if self.move_to_origin else None
+                    jobs.append((root.name, members, offset))
+            else:
+                for o in objs:
+                    offset = o.matrix_world.translation.copy() if self.move_to_origin else None
+                    jobs.append((o.name, [o], offset))
+            return jobs
+
+        # --- COLLECTION mode
+        scene_coll = context.scene.collection
+        if self.collection_scope == 'TOP_LEVEL':
+            colls = list(scene_coll.children)
+            members_of = lambda c: c.all_objects
+        else:
+            colls, seen, stack = [], set(), list(scene_coll.children)
+            while stack:
+                c = stack.pop(0)
+                if c in seen:
+                    continue
+                seen.add(c)
+                colls.append(c)
+                stack.extend(c.children)
+            members_of = lambda c: c.objects
+
+        for c in colls:
+            objs = [o for o in members_of(c) if self._usable(context, o)]
+            if not objs:
+                continue
+            if self.only_selected and not selected.intersection(objs):
+                continue
+            offset = c.instance_offset.copy() if self.move_to_origin else None
+            jobs.append((c.name, objs, offset))
+
+        if self.export_loose:
+            loose = [o for o in scene_coll.objects if self._usable(context, o)]
+            if loose and (not self.only_selected or selected.intersection(loose)):
+                jobs.append((context.scene.name, loose, None))
+        return jobs
+
+    # -- Run ---------------------------------------------------------------
+    def _export_one(self, context, path, objs, offset, kwargs):
+        vl = context.view_layer
+        hidden_state = []
+        moved = []
+        try:
+            if not self.skip_hidden:
+                for o in objs:
+                    hidden_state.append((o, o.hide_get(), o.hide_viewport, o.hide_select))
+                    o.hide_viewport = False
+                    o.hide_set(False)
+                    o.hide_select = False
+
+            if offset is not None and offset.length_squared > 0.0:
+                shift = Matrix.Translation(-offset)
+                for o in roots_of(objs):
+                    moved.append((o, o.matrix_basis.copy()))
+                    o.matrix_world = shift @ o.matrix_world
+                vl.update()
+
+            for o in vl.objects:
+                o.select_set(False)
+            for o in objs:
+                try:
+                    o.select_set(True)
+                except RuntimeError:
+                    pass
+            selectable = [o for o in objs if o.select_get()]
+            if not selectable:
+                return "nothing selectable (hidden collection?)"
+            vl.objects.active = selectable[0]
+
+            module, name = self.exporter_idname.split(".")
+            getattr(getattr(bpy.ops, module), name)(filepath=path, **kwargs)
+            skipped = len(objs) - len(selectable)
+            return f"{skipped} object(s) could not be selected and were left out" if skipped else None
+        finally:
+            for o, basis in moved:
+                o.matrix_basis = basis
+            for o, hide, hide_vp, hide_sel in hidden_state:
+                o.hide_viewport = hide_vp
+                o.hide_set(hide)
+                o.hide_select = hide_sel
+            if moved:
+                vl.update()
+
+    def execute(self, context):
+        if not operator_exists(self.exporter_idname):
+            self.report({'ERROR'}, f"Exporter '{self.exporter_idname}' is not available. "
+                                   "Enable its add-on in Preferences")
+            return {'CANCELLED'}
+
+        directory = bpy.path.abspath(self.directory)
+        if not directory:
+            self.report({'ERROR'}, "Choose an output folder")
+            return {'CANCELLED'}
+        os.makedirs(directory, exist_ok=True)
+
+        if context.view_layer.objects.active and context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        jobs = self.gather_jobs(context)
+        if not jobs:
+            self.report({'WARNING'}, "Nothing to export")
+            return {'CANCELLED'}
+
+        kwargs = self.exporter_kwargs()
+        ext = self.file_extension(kwargs)
+        kwargs = filter_kwargs(self.exporter_idname, kwargs)
+
+        vl = context.view_layer
+        prev_selected = list(context.selected_objects)
+        prev_active = vl.objects.active
+
+        used_names, written, problems = set(), 0, []
+        wm = context.window_manager
+        wm.progress_begin(0, len(jobs))
+        try:
+            for i, (name, objs, offset) in enumerate(jobs):
+                base = safe_filename(f"{self.name_prefix}{name}{self.name_suffix}")
+                fname, n = base, 1
+                while fname.lower() in used_names:
+                    fname = f"{base}_{n}"
+                    n += 1
+                used_names.add(fname.lower())
+                path = os.path.join(directory, fname + ext)
+                try:
+                    note = self._export_one(context, path, objs, offset, kwargs)
+                    if note and note.startswith("nothing"):
+                        problems.append(f"{name}: {note}")
+                    else:
+                        written += 1
+                        if note:
+                            problems.append(f"{name}: {note}")
+                except RuntimeError as exc:
+                    problems.append(f"{name}: {exc}")
+                wm.progress_update(i + 1)
+        finally:
+            wm.progress_end()
+            for o in vl.objects:
+                o.select_set(False)
+            for o in prev_selected:
+                try:
+                    o.select_set(True)
+                except (RuntimeError, ReferenceError):
+                    pass
+            vl.objects.active = prev_active
+
+        for p in problems:
+            print("Batch export:", p)
+        if problems:
+            self.report({'WARNING'}, f"Exported {written} file(s) to {directory}; "
+                                     f"{len(problems)} problem(s), see the system console")
+        else:
+            self.report({'INFO'}, f"Exported {written} file(s) to {directory}")
+        return {'FINISHED'}
+
+
+_AXES = [(a, a, "") for a in ('X', 'Y', 'Z', '-X', '-Y', '-Z')]
+
+
+# --------------------------------------------------------------------------
+# FBX
+# --------------------------------------------------------------------------
+
+def _fbx_presets(self, context):
+    return _preset_items("export_scene.fbx")
+
+
+class EXPORT_SCENE_OT_batch_fbx(BatchExportBase, Operator):
+    """Export each collection or each object to its own FBX file"""
+    bl_idname = "export_scene.batch_fbx"
+    bl_label = "Batch Export FBX"
+    bl_options = {'PRESET'}
+    exporter_idname = "export_scene.fbx"
+
+    preset: EnumProperty(name="Preset", items=_fbx_presets,
+                         description="Use a preset saved in the regular FBX exporter")
+
+    fbx_scale: FloatProperty(name="Scale", default=1.0, min=0.001, max=1000.0)
+    fbx_apply_scale_options: EnumProperty(
+        name="Apply Scalings",
+        items=[('FBX_SCALE_NONE', "All Local", ""),
+               ('FBX_SCALE_UNITS', "FBX Units Scale", ""),
+               ('FBX_SCALE_CUSTOM', "FBX Custom Scale", ""),
+               ('FBX_SCALE_ALL', "FBX All", "")],
+        default='FBX_SCALE_NONE',
+    )
+    fbx_axis_forward: EnumProperty(name="Forward", items=_AXES, default='-Z')
+    fbx_axis_up: EnumProperty(name="Up", items=_AXES, default='Y')
+    fbx_apply_modifiers: BoolProperty(name="Apply Modifiers", default=True)
+    fbx_smoothing: EnumProperty(
+        name="Smoothing",
+        items=[('OFF', "Normals Only", ""), ('FACE', "Face", ""), ('EDGE', "Edge", "")],
+        default='FACE',
+    )
+    fbx_add_leaf_bones: BoolProperty(name="Add Leaf Bones", default=False)
+    fbx_bake_anim: BoolProperty(name="Bake Animation", default=True)
+    fbx_embed_textures: BoolProperty(name="Embed Textures", default=False)
+
+    def draw_exporter_options(self, layout):
+        for p in ("fbx_scale", "fbx_apply_scale_options", "fbx_axis_forward", "fbx_axis_up",
+                  "fbx_apply_modifiers", "fbx_smoothing", "fbx_add_leaf_bones",
+                  "fbx_bake_anim", "fbx_embed_textures"):
+            layout.prop(self, p)
+        if self.fbx_axis_forward[-1] == self.fbx_axis_up[-1]:
+            layout.label(text="Forward and Up must use different axes", icon='ERROR')
+
+    def exporter_kwargs(self):
+        if self.preset != 'NONE':
+            kw = read_preset("export_scene.fbx", self.preset)
+        else:
+            kw = dict(
+                global_scale=self.fbx_scale,
+                apply_scale_options=self.fbx_apply_scale_options,
+                axis_forward=self.fbx_axis_forward,
+                axis_up=self.fbx_axis_up,
+                use_mesh_modifiers=self.fbx_apply_modifiers,
+                mesh_smooth_type=self.fbx_smoothing,
+                add_leaf_bones=self.fbx_add_leaf_bones,
+                bake_anim=self.fbx_bake_anim,
+                path_mode='COPY' if self.fbx_embed_textures else 'AUTO',
+                embed_textures=self.fbx_embed_textures,
+            )
+        kw.update(use_selection=True, use_visible=False, use_active_collection=False,
+                  check_existing=False)
+        return kw
+
+    def file_extension(self, kwargs):
+        return ".fbx"
+
+
+# --------------------------------------------------------------------------
+# glTF / GLB
+# --------------------------------------------------------------------------
+
+def _gltf_presets(self, context):
+    return _preset_items("export_scene.gltf")
+
+
+class EXPORT_SCENE_OT_batch_gltf(BatchExportBase, Operator):
+    """Export each collection or each object to its own glTF / GLB file"""
+    bl_idname = "export_scene.batch_gltf"
+    bl_label = "Batch Export glTF 2.0"
+    bl_options = {'PRESET'}
+    exporter_idname = "export_scene.gltf"
+
+    preset: EnumProperty(name="Preset", items=_gltf_presets,
+                         description="Use a preset saved in the regular glTF exporter")
+
+    gltf_format: EnumProperty(
+        name="Format",
+        items=[('GLB', "glTF Binary (.glb)", "Single binary file"),
+               ('GLTF_SEPARATE', "glTF Separate (.gltf + .bin + textures)", "")],
+        default='GLB',
+    )
+    gltf_yup: BoolProperty(name="+Y Up", default=True)
+    gltf_apply_modifiers: BoolProperty(name="Apply Modifiers", default=True)
+    gltf_materials: EnumProperty(
+        name="Materials",
+        items=[('EXPORT', "Export", ""), ('PLACEHOLDER', "Placeholder", ""), ('NONE', "No Export", "")],
+        default='EXPORT',
+    )
+    gltf_animations: BoolProperty(name="Animations", default=True)
+    gltf_draco: BoolProperty(name="Draco Compression", default=False)
+
+    def draw_exporter_options(self, layout):
+        for p in ("gltf_format", "gltf_yup", "gltf_apply_modifiers", "gltf_materials",
+                  "gltf_animations", "gltf_draco"):
+            layout.prop(self, p)
+
+    def exporter_kwargs(self):
+        if self.preset != 'NONE':
+            kw = read_preset("export_scene.gltf", self.preset)
+        else:
+            kw = dict(
+                export_format=self.gltf_format,
+                export_yup=self.gltf_yup,
+                export_apply=self.gltf_apply_modifiers,
+                export_materials=self.gltf_materials,
+                export_animations=self.gltf_animations,
+                export_draco_mesh_compression_enable=self.gltf_draco,
+            )
+        kw.update(use_selection=True, use_visible=False, use_active_collection=False,
+                  check_existing=False)
+        return kw
+
+    def file_extension(self, kwargs):
+        return ".glb" if kwargs.get("export_format", "GLB") == 'GLB' else ".gltf"
+
+
+# --------------------------------------------------------------------------
+# Registration
+# --------------------------------------------------------------------------
+
+def menu_export(self, context):
+    self.layout.operator(EXPORT_SCENE_OT_batch_fbx.bl_idname,
+                         text="FBX Batch (per Collection / Object)")
+    self.layout.operator(EXPORT_SCENE_OT_batch_gltf.bl_idname,
+                         text="glTF 2.0 Batch (per Collection / Object)")
+
+
+classes = (EXPORT_SCENE_OT_batch_fbx, EXPORT_SCENE_OT_batch_gltf)
+
+
+def register():
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    bpy.types.TOPBAR_MT_file_export.append(menu_export)
+
+
+def unregister():
+    bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+    for cls in reversed(classes):
+        bpy.utils.unregister_class(cls)
+
+
+if __name__ == "__main__":
+    register()
