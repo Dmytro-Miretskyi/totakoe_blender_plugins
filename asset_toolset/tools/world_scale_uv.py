@@ -14,6 +14,16 @@ MAX_UV_MAPS = 8  # Blender's limit per mesh
 # area-weighted mean of sin^2(slope).
 FLAT_LIMIT = 0.01
 
+# Faces of similar slope form one surface. The largest one decides whether the
+# island is horizontal if it covers at least this share of the island's area.
+SLOPE_STEP = 5.0  # degrees
+DOMINANT_SHARE = 0.25
+
+# Edges this close to a target direction set the island's angle, if they make up
+# at least EDGE_SHARE of all edges (weighted by length and face area).
+EDGE_TOLERANCE = 2.0  # degrees
+EDGE_SHARE = 0.2
+
 
 # ---------------------------------------------------------------------------
 # UV math (plain numpy)
@@ -65,15 +75,96 @@ def find_islands(loop_uv, loop_vert, loop_edge, poly_start, poly_total, edge_sea
     return island.reshape(-1), len(unique)
 
 
-def orient_and_scale(loop_uv, loop_island, count, tri_co, tri_loops, axes, tile_size):
+def is_mostly_flat(tri_island, count, area, slope_sq):
+    """Return a bool per island: is its dominant surface horizontal?
+
+    Bevels spread over many slopes, so they rarely outweigh a flat face.
+    slope_sq: sin^2 of every triangle's slope.
+    """
+    bins = int(round(90.0 / SLOPE_STEP)) + 1
+    slope = np.degrees(np.arcsin(np.sqrt(np.clip(slope_sq, 0.0, 1.0))))
+    index = tri_island * bins + np.rint(slope / SLOPE_STEP).astype(np.intp)
+
+    def histogram(weights):
+        # Add the neighbouring bins, so a surface on a bin border isn't split.
+        h = np.bincount(index, weights=weights, minlength=count * bins)
+        h = np.pad(h.reshape(count, bins), ((0, 0), (1, 1)))
+        return h[:, :-2] + h[:, 1:-1] + h[:, 2:]
+
+    areas = histogram(area)
+    best = areas.argmax(axis=1)
+    island = np.arange(count)
+    best_area = areas[island, best]
+    best_slope = histogram(area * slope_sq)[island, best]
+    return (
+        (best_area >= DOMINANT_SHARE * np.bincount(tri_island, area, count))
+        & (best_slope <= FLAT_LIMIT * best_area)
+    )
+
+
+def edge_signal(loop_uv, loop_co, loop_island, count, poly_start, poly_total,
+                poly_normal, axes, use_z):
+    """Return (squared U direction per island, bool array of usable islands).
+
+    Edges that run along a target direction vote for the island's angle,
+    weighted by their length and the area of their face, so long edges of large
+    faces win over bevels. poly_normal has the length of twice the face's area.
+    """
+    next_loop = np.arange(1, len(loop_uv) + 1)
+    next_loop[poly_start + poly_total - 1] = poly_start
+    edge = loop_co[next_loop] - loop_co
+    length = np.linalg.norm(edge, axis=1)
+    edge = edge / np.maximum(length, 1e-20)[:, None]
+    uv = loop_uv[next_loop] - loop_uv
+    uv = uv[:, 0] + 1j * uv[:, 1]
+    uv_length = np.abs(uv)
+    uv = uv / np.maximum(uv_length, 1e-20)
+
+    axis_x, axis_y, axis_z = axes
+    size = np.linalg.norm(poly_normal, axis=1)
+    normal = poly_normal / np.maximum(size, 1e-30)[:, None]
+    level = np.cross(axis_z, normal)
+    slope_sq = (level * level).sum(axis=1)
+    level = level / np.maximum(np.sqrt(slope_sq), 1e-20)[:, None]
+    uphill = np.cross(normal, level)
+
+    # Upright islands: level edges go on U, uphill ones on V.
+    # Horizontal islands: X on U, Y on V.
+    loop_use_z = use_z[loop_island]
+    on_u = np.where(loop_use_z[:, None], np.repeat(level, poly_total, axis=0), axis_x)
+    on_v = np.where(loop_use_z[:, None], np.repeat(uphill, poly_total, axis=0), axis_y)
+    limit = np.cos(np.radians(EDGE_TOLERANCE))
+    along_u = np.abs((edge * on_u).sum(axis=1)) > limit
+    along_v = np.abs((edge * on_v).sum(axis=1)) > limit
+
+    # Faces that suit the island's rule badly have an unreliable target.
+    face_slope = np.repeat(slope_sq, poly_total)
+    weight = length * np.repeat(size, poly_total)
+    weight = weight * np.where(loop_use_z, face_slope, 1.0 - face_slope)
+    weight = np.where(uv_length > 1e-12, weight, 0.0)
+
+    def total(values):
+        return np.bincount(loop_island, weights=values, minlength=count)
+
+    vote = weight * uv**2 * (along_u.astype(float) - along_v)
+    signal = total(vote.real) + 1j * total(vote.imag)
+    voted = total(weight * (along_u | along_v))
+    # The second test rejects votes that contradict each other.
+    usable = (voted > EDGE_SHARE * total(weight)) & (np.abs(signal) > 0.5 * voted)
+    return signal, usable
+
+
+def orient_and_scale(loop_uv, loop_co, loop_island, count, poly_start, poly_total,
+                     tri_loops, axes, tile_size):
     """Rotate each island to the 3D axes and scale it to world size.
 
-    tri_co:  (T, 3, 3) triangle corners in metres.
+    loop_co: (L, 3) position of every face corner in metres.
     axes:    3x3, rows are the X, Y, Z directions to align to.
     Returns (new UVs, bool array of islands that have no usable area).
     """
     tri_island = loop_island[tri_loops[:, 0]]
     tri_uv = loop_uv[tri_loops]
+    tri_co = loop_co[tri_loops]
 
     e1, e2 = tri_co[:, 1] - tri_co[:, 0], tri_co[:, 2] - tri_co[:, 0]
     d1, d2 = tri_uv[:, 1] - tri_uv[:, 0], tri_uv[:, 2] - tri_uv[:, 0]
@@ -120,8 +211,23 @@ def orient_and_scale(loop_uv, loop_island, count, tri_co, tri_loops, axes, tile_
 
     area_sum = total(area)
     uv_area_sum = total(uv_area)
-    use_z = np.abs(upright) > FLAT_LIMIT * area_sum
-    rotation = np.exp(-0.5j * np.angle(np.where(use_z, upright, flat)))
+    use_z = (
+        (np.abs(upright) > FLAT_LIMIT * area_sum)
+        & ~is_mostly_flat(tri_island, count, area, z_amount**2)
+    )
+
+    # Straight edges give the exact angle; without them use the face average.
+    poly_count = len(poly_start)
+    tri_poly = np.repeat(np.arange(poly_count), poly_total)[tri_loops[:, 0]]
+    poly_normal = np.column_stack([
+        np.bincount(tri_poly, weights=normal[:, i], minlength=poly_count) for i in range(3)
+    ])
+    edges, use_edges = edge_signal(
+        loop_uv, loop_co, loop_island, count, poly_start, poly_total,
+        poly_normal, axes, use_z
+    )
+    signal = np.where(use_edges, edges, np.where(use_z, upright, flat))
+    rotation = np.exp(-0.5j * np.angle(signal))
 
     # The angle is known up to 180 degrees: prefer +Z up, else +X (+Y) right.
     up = (total(area * z_amount * z_dir) * rotation).imag
@@ -235,12 +341,14 @@ def compute_uvs(context, obj, settings):
     try:
         mesh = temp.data
         loop_uv = read(mesh.uv_layers[0].uv, "vector", np.float32, 2).astype(np.float64)
+        loop_vert = read(mesh.loops, "vertex_index", np.intc)
+        poly_start = read(mesh.polygons, "loop_start", np.intc)
         poly_total = read(mesh.polygons, "loop_total", np.intc)
         poly_island, count = find_islands(
             loop_uv,
-            read(mesh.loops, "vertex_index", np.intc),
+            loop_vert,
             read(mesh.loops, "edge_index", np.intc),
-            read(mesh.polygons, "loop_start", np.intc),
+            poly_start,
             poly_total,
             read(mesh.edges, "use_seam", bool),
         )
@@ -248,7 +356,6 @@ def compute_uvs(context, obj, settings):
 
         mesh.calc_loop_triangles()
         tri_loops = read(mesh.loop_triangles, "loops", np.intc, 3)
-        tri_verts = read(mesh.loop_triangles, "vertices", np.intc, 3)
         co = read(mesh.vertices, "co", np.float32, 3).astype(np.float64)
     finally:
         remove_copy(temp)
@@ -263,7 +370,8 @@ def compute_uvs(context, obj, settings):
         axes = np.eye(3)
 
     loop_uv, failed = orient_and_scale(
-        loop_uv, loop_island, count, co[tri_verts], tri_loops, axes, settings.tile_size
+        loop_uv, co[loop_vert], loop_island, count, poly_start, poly_total,
+        tri_loops, axes, settings.tile_size
     )
     return lay_out(loop_uv, loop_island, count, settings.spacing), int(failed.sum())
 

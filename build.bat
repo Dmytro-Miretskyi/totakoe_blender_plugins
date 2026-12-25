@@ -17,7 +17,7 @@ if defined DEFAULT (
     echo Blender was not found in Program Files. Enter the path of blender.exe.
 )
 set "BLENDER="
-set /p "BLENDER=Blender path: "
+set /p "BLENDER=Override Blender path (ENTER to skip): "
 echo.
 if defined BLENDER set BLENDER=%BLENDER:"=%
 if not defined BLENDER set "BLENDER=%DEFAULT%"
