@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+
+id = "totakoe_toolset"
+version = "1.0.0"
+name = "Totakoe Toolset"
+tagline = "Batch export, mesh name sync and world scale UVs in one tab"
+maintainer = "TOTAKOE"
+type = "add-on"
+tags = ["3D View", "Import-Export", "Object", "UV"]
+
+# 4.3 is the first release with the Minimum Stretch unwrapper.
+blender_version_min = "4.3.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Export models to a chosen folder and read exporter presets"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", "/.git/", "/*.zip"]

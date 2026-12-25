@@ -1,14 +1,9 @@
-bl_info = {
-    "name": "Mesh Name Sync",
-    "author": "",
-    "version": (1, 1, 0),
-    "blender": (3, 0, 0),
-    "location": "3D Viewport > Sidebar (N) > Mesh Names  |  Object menu",
-    "description": "Rename mesh data blocks to match their object names",
-    "category": "Object",
-}
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Mesh Name Sync: rename mesh data blocks to match their object names."""
 
 import bpy
+
+from . import PANEL_CATEGORY
 
 
 def _target_name(obj_name, prefix, separator):
@@ -116,7 +111,8 @@ class VIEW3D_PT_mesh_name_sync(bpy.types.Panel):
     bl_idname = "VIEW3D_PT_mesh_name_sync"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "Mesh Names"
+    bl_category = PANEL_CATEGORY
+    bl_order = 1
 
     def draw(self, context):
         layout = self.layout
@@ -164,14 +160,6 @@ class MeshNameSyncSettings(bpy.types.PropertyGroup):
     )
 
 
-def _menu_func(self, context):
-    settings = context.scene.mesh_name_sync
-    self.layout.separator()
-    op = self.layout.operator(OBJECT_OT_sync_mesh_names.bl_idname, icon='MESH_DATA')
-    op.prefix = settings.prefix
-    op.separator = settings.separator
-
-
 classes = (MeshNameSyncSettings, OBJECT_OT_sync_mesh_names, VIEW3D_PT_mesh_name_sync)
 
 
@@ -179,15 +167,9 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.mesh_name_sync = bpy.props.PointerProperty(type=MeshNameSyncSettings)
-    bpy.types.VIEW3D_MT_object.append(_menu_func)
 
 
 def unregister():
-    bpy.types.VIEW3D_MT_object.remove(_menu_func)
     del bpy.types.Scene.mesh_name_sync
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-    register()

@@ -1,12 +1,5 @@
-bl_info = {
-    "name": "Batch Export: Split by Collection / Object (FBX, glTF)",
-    "author": "",
-    "version": (1, 0, 0),
-    "blender": (3, 6, 0),
-    "location": "File > Export > FBX Batch / glTF 2.0 Batch",
-    "description": "Export each collection or each object to its own FBX / GLB / glTF file",
-    "category": "Import-Export",
-}
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Batch Export: write each collection or each object to its own FBX / glTF file."""
 
 import ast
 import os
@@ -14,8 +7,10 @@ import re
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
-from bpy.types import Operator
+from bpy.types import Operator, Panel
 from mathutils import Matrix
+
+from . import PANEL_CATEGORY
 
 
 # --------------------------------------------------------------------------
@@ -524,30 +519,31 @@ class EXPORT_SCENE_OT_batch_gltf(BatchExportBase, Operator):
 
 
 # --------------------------------------------------------------------------
-# Registration
+# Panel and registration
 # --------------------------------------------------------------------------
 
-def menu_export(self, context):
-    self.layout.operator(EXPORT_SCENE_OT_batch_fbx.bl_idname,
-                         text="FBX Batch (per Collection / Object)")
-    self.layout.operator(EXPORT_SCENE_OT_batch_gltf.bl_idname,
-                         text="glTF 2.0 Batch (per Collection / Object)")
+class VIEW3D_PT_batch_export(Panel):
+    bl_label = "Batch Export"
+    bl_idname = "VIEW3D_PT_batch_export"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = PANEL_CATEGORY
+    bl_order = 0
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        col.operator(EXPORT_SCENE_OT_batch_fbx.bl_idname, icon='EXPORT')
+        col.operator(EXPORT_SCENE_OT_batch_gltf.bl_idname, icon='EXPORT')
 
 
-classes = (EXPORT_SCENE_OT_batch_fbx, EXPORT_SCENE_OT_batch_gltf)
+classes = (EXPORT_SCENE_OT_batch_fbx, EXPORT_SCENE_OT_batch_gltf, VIEW3D_PT_batch_export)
 
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
-    bpy.types.TOPBAR_MT_file_export.append(menu_export)
 
 
 def unregister():
-    bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-    register()

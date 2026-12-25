@@ -2,19 +2,11 @@
 """World Scale UV: unwrap selected meshes along their seams, orient the islands
 to the 3D axes and scale them to real-world size."""
 
-bl_info = {
-    "name": "World Scale UV",
-    "author": "Dmytro",
-    "version": (1, 0, 0),
-    "blender": (4, 3, 0),  # first release with the Minimum Stretch unwrapper
-    "location": "3D Viewport > Sidebar (N) > World UV",
-    "description": "Unwrap selected meshes by seams, axis-aligned and at world scale",
-    "category": "UV",
-}
-
 import bpy
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
+
+from . import PANEL_CATEGORY
 
 MAX_UV_MAPS = 8  # Blender's limit per mesh
 
@@ -407,7 +399,8 @@ class VIEW3D_PT_world_scale_uv(bpy.types.Panel):
     bl_label = "World Scale UV"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "World UV"
+    bl_category = PANEL_CATEGORY
+    bl_order = 2
 
     def draw(self, context):
         layout = self.layout
@@ -437,7 +430,3 @@ def unregister():
     del bpy.types.Scene.world_scale_uv
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-    register()
