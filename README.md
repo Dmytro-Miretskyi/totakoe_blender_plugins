@@ -1,25 +1,73 @@
 # Totakoe Toolset
 
-One Blender extension (4.3 or newer) with all Totakoe tools. They live in
-**3D Viewport > Sidebar (N) > Totakoe**:
+A Blender extension with tools for preparing and exporting game-ready assets.
+All tools are in **3D Viewport > Sidebar (N) > Totakoe**. Requires Blender 4.3
+or newer.
 
-- **Batch Export**: each collection or object to its own FBX or glTF file.
-- **Mesh Name Sync**: rename mesh data blocks to match their object names.
-- **World Scale UV**: unwrap by seams, axis-aligned and at world scale.
+## Tools
+
+### Batch Export
+
+Exports many FBX or glTF / GLB files in one go. Click **Batch Export FBX** or
+**Batch Export glTF 2.0**, choose a folder and set the options in the file
+dialog:
+
+- **Split By**: one file per collection or one file per object. Files are named
+  after the collection or object, with an optional prefix and suffix.
+- **Collections**: top-level collections with everything nested in them, or
+  every collection separately.
+- **Loose Objects File**: also export objects that are not in any collection, to
+  a file named after the scene.
+- **Keep Hierarchies**: export a parent and its children in one file.
+- **Selected Only** and **Skip Hidden**: limit what is exported.
+- **Move to Origin**: place each object at the world origin, or shift each
+  collection by its instance offset. The scene is restored afterwards.
+- **Preset**: use a preset saved in Blender's regular FBX or glTF exporter, or
+  set the most common exporter options directly.
+
+### Mesh Name Sync
+
+Renames mesh data blocks after the objects that use them, for example `Cube` to
+`mesh_Cube`. The prefix and separator are configurable; leave the prefix empty
+to use the object name alone.
+
+**Sync All Mesh Names** processes every mesh object in the file, **Sync
+Selected** only the selected ones. Linked meshes are skipped. So are meshes
+shared by several objects, unless **Rename Shared Meshes** is on in the
+operator's redo panel.
+
+### World Scale UV
+
+Unwraps the selected meshes along their seams, aligns the UV islands to the 3D
+axes and scales them to real-world size, so texture density is the same on
+every object.
+
+- **Method**: Angle Based, Conformal or Minimum Stretch.
+- **UV Map**: index of the UV map to write. It is created if missing and
+  overwritten if it exists.
+- **Meters per UV Tile**: world size covered by the 0..1 UV range.
+- **Axes**: align islands to the world axes or to each object's own axes.
+- **Island Spacing**: gap between islands, in UV units.
+
+Islands keep their real scale, so they can extend beyond the 0..1 range. Use
+the result with tiling textures.
 
 ## Install
 
-1. Remove the old separate add-ons, if they are installed.
-2. **Edit > Preferences > Add-ons > ▾ > Install from Disk...** and pick
-   `dist/totakoe_toolset-<version>.zip`, or drag the zip into Blender.
+In Blender, open **Edit > Preferences > Add-ons > ▾ > Install from Disk...** and
+pick `totakoe_toolset-<version>.zip`, or drag the zip into the Blender window.
 
-Switch single tools on and off in **Preferences > Add-ons > Totakoe Toolset**.
+To switch single tools on or off, use the checkboxes in **Preferences >
+Add-ons > Totakoe Toolset**.
 
 ## Build
 
-Raise `version` in `totakoe_toolset/blender_manifest.toml`, create the `dist`
-folder if it is missing, then run:
+Double-click `build.bat`. It shows the newest Blender found in Program Files:
+press Enter to use it, or enter the path of another `blender.exe`. The result is
+`dist/totakoe_toolset-<version>.zip`.
 
-```
-blender --command extension build --source-dir totakoe_toolset --output-dir dist
-```
+The version number is set in `totakoe_toolset/blender_manifest.toml`.
+
+## License
+
+GPL-3.0-or-later
