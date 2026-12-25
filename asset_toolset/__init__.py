@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Totakoe Toolset: a set of tools that can be switched on and off in the
+"""Asset Toolset: a set of tools that can be switched on and off in the
 add-on preferences. To add a tool, put its module in `tools`, give it a switch
 in `ToolsetPreferences` and list it in `TOOLS`."""
 
@@ -57,9 +57,9 @@ class ToolsetPreferences(bpy.types.AddonPreferences):
         default=True, update=_update_tools,
     )
 
-    def draw(self, _context):
+    def draw(self, context):
         layout = self.layout
-        layout.label(text="Tools shown in 3D Viewport > Sidebar (N) > Totakoe:")
+        layout.label(text="Tools shown in 3D Viewport > Sidebar (N) > Toolset:")
         column = layout.column()
         for switch in TOOLS:
             column.prop(self, switch)

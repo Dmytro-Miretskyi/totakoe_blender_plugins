@@ -1,5 +1,5 @@
 @echo off
-rem Builds dist\totakoe_toolset-<version>.zip.
+rem Builds dist\asset_toolset-<version>.zip.
 rem Suggests the newest Blender in Program Files and lets you enter another one.
 setlocal
 cd /d "%~dp0"
@@ -33,7 +33,7 @@ if not exist "%BLENDER%" goto invalid
 
 echo Using "%BLENDER%"
 if not exist dist mkdir dist
-"%BLENDER%" --factory-startup --command extension build --source-dir totakoe_toolset --output-dir dist
+"%BLENDER%" --factory-startup --command extension build --source-dir asset_toolset --output-dir dist
 set "RESULT=%ERRORLEVEL%"
 
 echo.

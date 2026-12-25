@@ -1,10 +1,10 @@
 schema_version = "1.0.0"
 
-id = "totakoe_toolset"
+id = "asset_toolset"
 version = "1.0.0"
-name = "Totakoe Toolset"
+name = "Asset Toolset"
 tagline = "Batch export, mesh name sync and world scale UVs in one tab"
-maintainer = "TOTAKOE"
+maintainer = "Dmytro Miretskyi"
 type = "add-on"
 tags = ["3D View", "Import-Export", "Object", "UV"]
 

@@ -1,7 +1,7 @@
-# Totakoe Toolset
+# Asset Toolset
 
 A Blender extension with tools for preparing and exporting game-ready assets.
-All tools are in **3D Viewport > Sidebar (N) > Totakoe**. Requires Blender 4.3
+All tools are in **3D Viewport > Sidebar (N) > Toolset**. Requires Blender 4.3
 or newer.
 
 ## Tools
@@ -55,18 +55,18 @@ the result with tiling textures.
 ## Install
 
 In Blender, open **Edit > Preferences > Add-ons > ▾ > Install from Disk...** and
-pick `totakoe_toolset-<version>.zip`, or drag the zip into the Blender window.
+pick `asset_toolset-<version>.zip`, or drag the zip into the Blender window.
 
 To switch single tools on or off, use the checkboxes in **Preferences >
-Add-ons > Totakoe Toolset**.
+Add-ons > Asset Toolset**.
 
 ## Build
 
 Double-click `build.bat`. It shows the newest Blender found in Program Files:
 press Enter to use it, or enter the path of another `blender.exe`. The result is
-`dist/totakoe_toolset-<version>.zip`.
+`dist/asset_toolset-<version>.zip`.
 
-The version number is set in `totakoe_toolset/blender_manifest.toml`.
+The version number is set in `asset_toolset/blender_manifest.toml`.
 
 ## License
 
