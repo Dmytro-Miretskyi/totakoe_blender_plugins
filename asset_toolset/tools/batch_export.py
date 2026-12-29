@@ -77,7 +77,7 @@ def filter_kwargs(idname, kwargs):
     return {k: v for k, v in kwargs.items() if k in valid}
 
 
-# ---- Operator presets (the ones you save in the regular exporter) ---------
+# ---- Operator presets (of the regular exporters and of the batch dialogs) --
 
 # Keys that a preset must never override: the batch exporter controls them.
 _PRESET_SKIP = {
@@ -105,7 +105,7 @@ def _preset_files(op_id):
 def _preset_items(op_id, none_item=("NONE", "Custom (options below)", "Use the options shown below")):
     items = [none_item]
     for key in _preset_files(op_id):
-        items.append((key, bpy.path.display_name(key), f"Use the saved '{key}' exporter preset"))
+        items.append((key, bpy.path.display_name(key), f"Use the saved preset '{key}'"))
     # Blender needs Python to keep a reference to dynamic enum strings.
     return _preset_items_cache.setdefault((op_id, tuple(items)), items)
 
@@ -128,10 +128,10 @@ def read_preset(op_id, key):
 
 
 # --------------------------------------------------------------------------
-# Default presets (stored in the add-on preferences)
+# Default presets of the batch dialogs (stored in the add-on preferences)
 # --------------------------------------------------------------------------
 
-_NO_DEFAULT = ("NONE", "None", "Start with the preset that was used last")
+_NO_DEFAULT = ("NONE", "None", "Start with the options that were used last")
 
 
 def _default_preset_enum(op_id, name_prop, label):
@@ -151,8 +151,8 @@ def _default_preset_enum(op_id, name_prop, label):
 
     return EnumProperty(
         name=label, items=items, get=get, set=set,
-        description="Preset of the regular exporter that is selected when the "
-                    "batch export dialog opens",
+        description="Preset saved in the batch export dialog that is applied when "
+                    "the dialog opens",
     )
 
 
@@ -162,14 +162,14 @@ class BatchExportPreferences:
     export_fbx_preset_name: StringProperty(options={'HIDDEN'})
     export_gltf_preset_name: StringProperty(options={'HIDDEN'})
     export_fbx_preset: _default_preset_enum(
-        "export_scene.fbx", "export_fbx_preset_name", "FBX Default Preset")
+        "export_scene.batch_fbx", "export_fbx_preset_name", "FBX Default Preset")
     export_gltf_preset: _default_preset_enum(
-        "export_scene.gltf", "export_gltf_preset_name", "glTF Default Preset")
+        "export_scene.batch_gltf", "export_gltf_preset_name", "glTF Default Preset")
 
 
 def draw_settings(layout, prefs):
-    for op_id, prop in (("export_scene.fbx", "export_fbx_preset"),
-                        ("export_scene.gltf", "export_gltf_preset")):
+    for op_id, prop in (("export_scene.batch_fbx", "export_fbx_preset"),
+                        ("export_scene.batch_gltf", "export_gltf_preset")):
         layout.prop(prefs, prop)
         name = getattr(prefs, prop + "_name")
         if name and name not in _preset_files(op_id):
@@ -224,6 +224,12 @@ class BatchExportBase:
                     "Nested collections make nested folders. Objects outside of any "
                     "collection go directly to the chosen folder",
     )
+    use_file_folders: BoolProperty(
+        name="Folder per File", default=False,
+        description="Put each file in its own folder with the same name as the file, "
+                    "e.g. 'Cube/Cube.fbx'. With Collection Folders, these folders are "
+                    "made inside the collection folders",
+    )
     only_selected: BoolProperty(
         name="Selected Only", default=False,
         description="Object mode: only selected objects. "
@@ -259,18 +265,30 @@ class BatchExportBase:
     def draw_exporter_options(self, layout):
         pass
 
+    def apply_default_preset(self, context):
+        """Apply the options of the default preset, except for the folder."""
+        prefs = context.preferences.addons[ADDON].preferences
+        default = getattr(prefs, self.default_preset_prop)
+        if not default:
+            return
+        op_id = f"export_scene.{self.bl_idname.rpartition('_OT_')[2]}"
+        if default not in _preset_files(op_id):
+            self.report({'WARNING'}, f"Default preset '{default}' no longer exists")
+            return
+        for name, value in read_preset(op_id, default).items():
+            # Options passed by the caller win; ones left from the last run don't count.
+            if name not in self.properties.bl_rna.properties or self.properties.is_property_set(name):
+                continue
+            try:
+                setattr(self, name, value)
+            except TypeError:  # e.g. an exporter preset that was deleted
+                self.report({'WARNING'}, f"Default preset '{default}': cannot set {name} to {value!r}")
+
     # -- UI -----------------------------------------------------------------
     def invoke(self, context, event):
         if not self.directory:
             self.directory = os.path.dirname(bpy.data.filepath) or os.path.expanduser("~")
-        # Not when the caller passed a preset; one left from the last run doesn't count.
-        if not self.properties.is_property_set("preset"):
-            prefs = context.preferences.addons[ADDON].preferences
-            default = getattr(prefs, self.default_preset_prop)
-            if default in _preset_files(self.exporter_idname):
-                self.preset = default
-            elif default:
-                self.report({'WARNING'}, f"Default preset '{default}' no longer exists")
+        self.apply_default_preset(context)
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
@@ -289,6 +307,7 @@ class BatchExportBase:
             box.prop(self, "include_children")
             box.prop(self, "strip_suffixes")
             box.prop(self, "use_collection_folders")
+        box.prop(self, "use_file_folders")
         box.prop(self, "only_selected")
         box.prop(self, "skip_hidden")
         box.prop(self, "move_to_origin")
@@ -457,13 +476,17 @@ class BatchExportBase:
                 # A hierarchy goes to the folder of its root, the first object.
                 folder = os.path.join(directory, folders.get(objs[0], ""))
                 base = safe_filename(f"{self.name_prefix}{name}{self.name_suffix}")
-                path, n = os.path.join(folder, base + ext), 1
-                while path.lower() in used_paths:
-                    path = os.path.join(folder, f"{base}_{n}{ext}")
+                stem, n = base, 1
+                while True:
+                    file_folder = os.path.join(folder, stem) if self.use_file_folders else folder
+                    path = os.path.join(file_folder, stem + ext)
+                    if path.lower() not in used_paths:
+                        break
+                    stem = f"{base}_{n}"
                     n += 1
                 used_paths.add(path.lower())
                 try:
-                    os.makedirs(folder, exist_ok=True)
+                    os.makedirs(file_folder, exist_ok=True)
                     note = self._export_one(context, path, objs, offset, kwargs)
                     if note and note.startswith("nothing"):
                         problems.append(f"{name}: {note}")

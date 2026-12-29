@@ -27,13 +27,19 @@ dialog:
   named after the object's collection. Nested collections make nested folders.
   Objects outside of any collection go directly to the chosen folder, and an
   object in several collections is exported once, to the first visible one.
+- **Folder per File**: put each file in its own folder with the same name, e.g.
+  `Cube/Cube.fbx`. With **Collection Folders**, these folders are made inside the
+  collection folders.
 - **Selected Only** and **Skip Hidden**: limit what is exported.
 - **Move to Origin**: place each object at the world origin, or shift each
   collection by its instance offset. The scene is restored afterwards.
 - **Preset**: use a preset saved in Blender's regular FBX or glTF exporter, or
-  set the most common exporter options directly. The preset that is selected when
-  the dialog opens can be set for FBX and glTF in **Preferences > Add-ons >
-  Asset Toolset**. Without a default, the preset used last is kept.
+  set the most common exporter options directly.
+
+All options of the dialog can be saved with the preset menu at its top. One of
+these presets can be made the default for FBX and one for glTF in
+**Preferences > Add-ons > Asset Toolset**. It is applied each time the dialog
+opens, except for the folder. Without a default, the options used last are kept.
 
 ### Mesh Name Sync
 
