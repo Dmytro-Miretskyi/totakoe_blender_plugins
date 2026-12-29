@@ -19,17 +19,29 @@ dialog:
 - **Loose Objects File**: also export objects that are not in any collection, to
   a file named after the scene.
 - **Keep Hierarchies**: export a parent and its children in one file.
+- **Strip Engine Suffixes**: when splitting by object, leave
+  [engine suffixes](#engine-suffixes) out of the file names, so `Cube-colonly`
+  is saved as `Cube.fbx`. If `Cube` is exported too, it gets the plain name and
+  the other file becomes `Cube_1.fbx`. Objects inside the files keep their names.
+- **Collection Folders**: when splitting by object, put each file in a folder
+  named after the object's collection. Nested collections make nested folders.
+  Objects outside of any collection go directly to the chosen folder, and an
+  object in several collections is exported once, to the first visible one.
 - **Selected Only** and **Skip Hidden**: limit what is exported.
 - **Move to Origin**: place each object at the world origin, or shift each
   collection by its instance offset. The scene is restored afterwards.
 - **Preset**: use a preset saved in Blender's regular FBX or glTF exporter, or
-  set the most common exporter options directly.
+  set the most common exporter options directly. The preset that is selected when
+  the dialog opens can be set for FBX and glTF in **Preferences > Add-ons >
+  Asset Toolset**. Without a default, the preset used last is kept.
 
 ### Mesh Name Sync
 
 Renames mesh data blocks after the objects that use them, for example `Cube` to
 `mesh_Cube`. The prefix and separator are configurable; leave the prefix empty
-to use the object name alone.
+to use the object name alone. With **Strip Engine Suffixes** on,
+[engine suffixes](#engine-suffixes) are left out: `Cube-colonly` gives
+`mesh_Cube`.
 
 **Sync All Mesh Names** processes every mesh object in the file, **Sync
 Selected** only the selected ones. Linked meshes are skipped. So are meshes
@@ -70,6 +82,20 @@ files.
 
 The angle is measured in world space, with object transforms and modifiers
 applied. Faces that point down, such as ceilings, count as walls.
+
+## Engine suffixes
+
+Some engines read import instructions from the end of object names, for example
+`-col` in Godot. Batch Export and Mesh Name Sync can leave them out of the names
+they create. Choose the set in **Preferences > Add-ons > Asset Toolset**:
+
+- **Godot** (default): `-noimp`, `-col`, `-convcol`, `-colonly`, `-convcolonly`,
+  `-occ`, `-occonly`, `-navmesh`, `-rigid`, `-vehicle`, `-wheel`
+- **Unity LOD**: `_LOD0` to `_LOD7`
+- **Custom**: your own list, separated by commas
+
+Upper and lower case are treated the same. Blender's copy numbers are kept:
+`Cube-col.001` becomes `Cube.001`.
 
 ## Install
 

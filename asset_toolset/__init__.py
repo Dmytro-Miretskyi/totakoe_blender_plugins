@@ -6,7 +6,7 @@ in `ToolsetPreferences` and list it in `TOOLS`."""
 import bpy
 from bpy.props import BoolProperty
 
-from .tools import batch_export, mesh_name_sync, slope_overlay, world_scale_uv
+from .tools import batch_export, mesh_name_sync, name_suffixes, slope_overlay, world_scale_uv
 
 # Preference switch -> tool module.
 TOOLS = {
@@ -39,7 +39,9 @@ def _update_tools(prefs, _context):
             _disable(switch)
 
 
-class ToolsetPreferences(slope_overlay.SlopeOverlayPreferences, bpy.types.AddonPreferences):
+class ToolsetPreferences(batch_export.BatchExportPreferences,
+                         name_suffixes.NameSuffixPreferences,
+                         slope_overlay.SlopeOverlayPreferences, bpy.types.AddonPreferences):
     bl_idname = __package__
 
     use_batch_export: BoolProperty(
@@ -69,6 +71,16 @@ class ToolsetPreferences(slope_overlay.SlopeOverlayPreferences, bpy.types.AddonP
         column = layout.column()
         for switch in TOOLS:
             column.prop(self, switch)
+
+        if self.use_batch_export:
+            box = layout.box()
+            box.label(text="Batch Export")
+            batch_export.draw_settings(box, self)
+
+        if self.use_batch_export or self.use_mesh_name_sync:
+            box = layout.box()
+            box.label(text="Engine Suffixes (Batch Export, Mesh Name Sync)")
+            name_suffixes.draw_settings(box, self)
 
         if self.use_slope_overlay:
             box = layout.box()

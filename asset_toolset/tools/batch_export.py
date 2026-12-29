@@ -11,6 +11,9 @@ from bpy.types import Operator, Panel
 from mathutils import Matrix
 
 from . import PANEL_CATEGORY
+from .name_suffixes import active_suffixes, strip_suffixes
+
+ADDON = __package__.rpartition(".")[0]
 
 
 # --------------------------------------------------------------------------
@@ -36,6 +39,25 @@ def roots_of(objects):
     """Objects in the list whose parent chain contains no other object of the list."""
     objset = set(objects)
     return [o for o in objects if not any(p in objset for p in iter_parents(o))]
+
+
+def collection_folders(view_layer):
+    """Map objects to the relative folder of their collection, nested like the
+    collections. Objects that are only in the Scene Collection are left out. For an
+    object in several collections the first visible one in Outliner order counts."""
+    visible, hidden = {}, {}
+
+    def visit(layer_collection, parent_folder):
+        for child in layer_collection.children:
+            folder = os.path.join(parent_folder, safe_filename(child.name))
+            if not child.exclude:
+                found = visible if child.is_visible else hidden
+                for ob in child.collection.objects:
+                    found.setdefault(ob, folder)
+            visit(child, folder)
+
+    visit(view_layer.layer_collection, "")
+    return {**hidden, **visible}
 
 
 def operator_exists(idname):
@@ -80,13 +102,12 @@ def _preset_files(op_id):
     return found
 
 
-def _preset_items(op_id):
-    items = [("NONE", "Custom (options below)", "Use the options shown below")]
+def _preset_items(op_id, none_item=("NONE", "Custom (options below)", "Use the options shown below")):
+    items = [none_item]
     for key in _preset_files(op_id):
         items.append((key, bpy.path.display_name(key), f"Use the saved '{key}' exporter preset"))
     # Blender needs Python to keep a reference to dynamic enum strings.
-    _preset_items_cache[op_id] = items
-    return items
+    return _preset_items_cache.setdefault((op_id, tuple(items)), items)
 
 
 def read_preset(op_id, key):
@@ -107,11 +128,61 @@ def read_preset(op_id, key):
 
 
 # --------------------------------------------------------------------------
+# Default presets (stored in the add-on preferences)
+# --------------------------------------------------------------------------
+
+_NO_DEFAULT = ("NONE", "None", "Start with the preset that was used last")
+
+
+def _default_preset_enum(op_id, name_prop, label):
+    """Drop-down for a preset name kept in the string property `name_prop`. An enum
+    alone would store an index, which changes when presets are added or removed."""
+    def items(_self, _context):
+        return _preset_items(op_id, _NO_DEFAULT)
+
+    def get(self):
+        keys = [item[0] for item in items(self, None)]
+        name = getattr(self, name_prop)
+        return keys.index(name) if name in keys else 0
+
+    def set(self, index):
+        setattr(self, name_prop, items(self, None)[index][0] if index else "")
+        bpy.context.preferences.is_dirty = True  # save it with the preferences
+
+    return EnumProperty(
+        name=label, items=items, get=get, set=set,
+        description="Preset of the regular exporter that is selected when the "
+                    "batch export dialog opens",
+    )
+
+
+class BatchExportPreferences:
+    """Mixed into the add-on preferences."""
+
+    export_fbx_preset_name: StringProperty(options={'HIDDEN'})
+    export_gltf_preset_name: StringProperty(options={'HIDDEN'})
+    export_fbx_preset: _default_preset_enum(
+        "export_scene.fbx", "export_fbx_preset_name", "FBX Default Preset")
+    export_gltf_preset: _default_preset_enum(
+        "export_scene.gltf", "export_gltf_preset_name", "glTF Default Preset")
+
+
+def draw_settings(layout, prefs):
+    for op_id, prop in (("export_scene.fbx", "export_fbx_preset"),
+                        ("export_scene.gltf", "export_gltf_preset")):
+        layout.prop(prefs, prop)
+        name = getattr(prefs, prop + "_name")
+        if name and name not in _preset_files(op_id):
+            layout.label(text=f"Preset '{name}' no longer exists", icon='ERROR')
+
+
+# --------------------------------------------------------------------------
 # Shared batch logic
 # --------------------------------------------------------------------------
 
 class BatchExportBase:
     exporter_idname = ""   # e.g. "export_scene.fbx"
+    default_preset_prop = ""  # add-on preference with the name of the default preset
 
     directory: StringProperty(
         name="Folder", subtype='DIR_PATH',
@@ -147,6 +218,12 @@ class BatchExportBase:
         description="Export each top-level object together with its children in one file, "
                     "instead of every object on its own",
     )
+    use_collection_folders: BoolProperty(
+        name="Collection Folders", default=False,
+        description="Put each file in a folder named after the object's collection. "
+                    "Nested collections make nested folders. Objects outside of any "
+                    "collection go directly to the chosen folder",
+    )
     only_selected: BoolProperty(
         name="Selected Only", default=False,
         description="Object mode: only selected objects. "
@@ -162,6 +239,12 @@ class BatchExportBase:
         description="Object mode: put each exported object at the world origin. "
                     "Collection mode: shift by the collection's Instance Offset "
                     "(Object Properties > Collections). The scene is restored afterwards",
+    )
+    strip_suffixes: BoolProperty(
+        name="Strip Engine Suffixes", default=True,
+        description="Leave engine import suffixes out of the file names, so that "
+                    "'Cube-col' is saved as 'Cube'. Objects keep their names. "
+                    "The suffixes are set in the add-on preferences",
     )
     name_prefix: StringProperty(name="Prefix", default="")
     name_suffix: StringProperty(name="Suffix", default="")
@@ -180,6 +263,14 @@ class BatchExportBase:
     def invoke(self, context, event):
         if not self.directory:
             self.directory = os.path.dirname(bpy.data.filepath) or os.path.expanduser("~")
+        # Not when the caller passed a preset; one left from the last run doesn't count.
+        if not self.properties.is_property_set("preset"):
+            prefs = context.preferences.addons[ADDON].preferences
+            default = getattr(prefs, self.default_preset_prop)
+            if default in _preset_files(self.exporter_idname):
+                self.preset = default
+            elif default:
+                self.report({'WARNING'}, f"Default preset '{default}' no longer exists")
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
@@ -196,6 +287,8 @@ class BatchExportBase:
             box.prop(self, "export_loose")
         else:
             box.prop(self, "include_children")
+            box.prop(self, "strip_suffixes")
+            box.prop(self, "use_collection_folders")
         box.prop(self, "only_selected")
         box.prop(self, "skip_hidden")
         box.prop(self, "move_to_origin")
@@ -267,6 +360,16 @@ class BatchExportBase:
                 jobs.append((context.scene.name, loose, None))
         return jobs
 
+    def strip_job_names(self, context, jobs):
+        """Remove engine suffixes from the file names. Names that had none go first:
+        if both 'Cube' and 'Cube-col' are exported, 'Cube' gets the plain name."""
+        suffixes = active_suffixes(context)
+        intact, stripped = [], []
+        for name, objs, offset in jobs:
+            new_name = strip_suffixes(name, suffixes)
+            (intact if new_name == name else stripped).append((new_name, objs, offset))
+        return intact + stripped
+
     # -- Run ---------------------------------------------------------------
     def _export_one(self, context, path, objs, offset, kwargs):
         vl = context.view_layer
@@ -332,6 +435,11 @@ class BatchExportBase:
         if not jobs:
             self.report({'WARNING'}, "Nothing to export")
             return {'CANCELLED'}
+        if self.batch_mode == 'OBJECT' and self.strip_suffixes:
+            jobs = self.strip_job_names(context, jobs)
+        folders = {}
+        if self.batch_mode == 'OBJECT' and self.use_collection_folders:
+            folders = collection_folders(context.view_layer)
 
         kwargs = self.exporter_kwargs()
         ext = self.file_extension(kwargs)
@@ -341,19 +449,21 @@ class BatchExportBase:
         prev_selected = list(context.selected_objects)
         prev_active = vl.objects.active
 
-        used_names, written, problems = set(), 0, []
+        used_paths, written, problems = set(), 0, []
         wm = context.window_manager
         wm.progress_begin(0, len(jobs))
         try:
             for i, (name, objs, offset) in enumerate(jobs):
+                # A hierarchy goes to the folder of its root, the first object.
+                folder = os.path.join(directory, folders.get(objs[0], ""))
                 base = safe_filename(f"{self.name_prefix}{name}{self.name_suffix}")
-                fname, n = base, 1
-                while fname.lower() in used_names:
-                    fname = f"{base}_{n}"
+                path, n = os.path.join(folder, base + ext), 1
+                while path.lower() in used_paths:
+                    path = os.path.join(folder, f"{base}_{n}{ext}")
                     n += 1
-                used_names.add(fname.lower())
-                path = os.path.join(directory, fname + ext)
+                used_paths.add(path.lower())
                 try:
+                    os.makedirs(folder, exist_ok=True)
                     note = self._export_one(context, path, objs, offset, kwargs)
                     if note and note.startswith("nothing"):
                         problems.append(f"{name}: {note}")
@@ -361,7 +471,7 @@ class BatchExportBase:
                         written += 1
                         if note:
                             problems.append(f"{name}: {note}")
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
                     problems.append(f"{name}: {exc}")
                 wm.progress_update(i + 1)
         finally:
@@ -402,6 +512,7 @@ class EXPORT_SCENE_OT_batch_fbx(BatchExportBase, Operator):
     bl_label = "Batch Export FBX"
     bl_options = {'PRESET'}
     exporter_idname = "export_scene.fbx"
+    default_preset_prop = "export_fbx_preset_name"
 
     preset: EnumProperty(name="Preset", items=_fbx_presets,
                          description="Use a preset saved in the regular FBX exporter")
@@ -473,6 +584,7 @@ class EXPORT_SCENE_OT_batch_gltf(BatchExportBase, Operator):
     bl_label = "Batch Export glTF 2.0"
     bl_options = {'PRESET'}
     exporter_idname = "export_scene.gltf"
+    default_preset_prop = "export_gltf_preset_name"
 
     preset: EnumProperty(name="Preset", items=_gltf_presets,
                          description="Use a preset saved in the regular glTF exporter")
