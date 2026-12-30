@@ -29,9 +29,10 @@ dialog:
   named after the object's collection. Nested collections make nested folders.
   Objects outside of any collection go directly to the chosen folder, and an
   object in several collections is exported once, to the first visible one.
-- **Folder per File**: put each file in its own folder with the same name, e.g.
-  `Cube/Cube.fbx`. With **Collection Folders**, these folders are made inside the
-  collection folders.
+- **Folder per Object** / **Folder per Collection** (depends on **Split By**):
+  make a folder for each exported object or collection, e.g. `Cube/Cube.fbx`.
+  With **Collection Folders**, these folders are made inside the collection
+  folders.
 - **Selected Only** and **Skip Hidden**: limit what is exported.
 - **Move to Origin**: place each object at the world origin, or shift each
   collection by its instance offset. The scene is restored afterwards.
@@ -61,6 +62,10 @@ Hierarchies**, the name of the top-level object counts.
 
 If a name is taken, the file and its copy get the same number: with a separate
 `Cube` in the scene, `Cube-col` gives `Cube_1.fbx` and `Cube_1_col.fbx`.
+
+With **Folder per Object**, the folder is named without the file or copy suffix,
+so all files of an object stay together: `Cube-col` gives `Cube/Cube.fbx` and
+`Cube/Cube_col.fbx`, and `Cube-colonly` gives `Cube/Cube_col.fbx`.
 
 ### Mesh Name Sync
 

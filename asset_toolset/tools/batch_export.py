@@ -320,10 +320,11 @@ class BatchExportBase:
                     "collection go directly to the chosen folder",
     )
     use_file_folders: BoolProperty(
-        name="Folder per File", default=False,
-        description="Put each file in its own folder with the same name as the file, "
-                    "e.g. 'Cube/Cube.fbx'. With Collection Folders, these folders are "
-                    "made inside the collection folders",
+        name="Folder per Object / Collection", default=False,
+        description="Make a folder for each exported object or collection, e.g. "
+                    "'Cube/Cube.fbx'. Copies made by the File Name Rules go to the same "
+                    "folder. With Collection Folders, these folders are made inside the "
+                    "collection folders",
     )
     only_selected: BoolProperty(
         name="Selected Only", default=False,
@@ -408,7 +409,9 @@ class BatchExportBase:
             box.prop(self, "strip_suffixes")
             box.prop(self, "use_suffix_rules")
             box.prop(self, "use_collection_folders")
-        box.prop(self, "use_file_folders")
+        box.prop(self, "use_file_folders",
+                 text="Folder per Collection" if self.batch_mode == 'COLLECTION'
+                 else "Folder per Object")
         box.prop(self, "only_selected")
         box.prop(self, "skip_hidden")
         box.prop(self, "move_to_origin")
@@ -598,9 +601,10 @@ class BatchExportBase:
                     # Lower case path -> path. An object and its copy get the same
                     # number, and are one file if their names are equal.
                     paths = {}
+                    # Named without the file suffix, so that copies stay together.
+                    file_folder = os.path.join(folder, stem) if self.use_file_folders else folder
                     for file_suffix in file_suffixes:
                         file_name = safe_filename(stem + file_suffix)
-                        file_folder = os.path.join(folder, file_name) if self.use_file_folders else folder
                         path = os.path.join(file_folder, file_name + ext)
                         paths.setdefault(path.lower(), path)
                     if used_paths.isdisjoint(paths):
