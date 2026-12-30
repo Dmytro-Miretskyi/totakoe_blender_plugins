@@ -51,22 +51,30 @@ def active_suffixes(context):
     return PRESETS[prefs.suffix_preset]
 
 
-def strip_suffixes(name, suffixes):
-    """Remove the suffixes from the end of the name, ignoring case. A copy number
-    stays: 'Cube-col.001' becomes 'Cube.001'."""
+def split_suffixes(name, suffixes):
+    """Take the suffixes off the end of the name, ignoring case. Returns the name
+    without them and the removed ones in lower case, last one first. A copy number
+    stays: 'Cube-col.001' gives 'Cube.001' and ['-col']."""
     number = _COPY_NUMBER.search(name)
     number = number.group() if number else ""
     base = name[:len(name) - len(number)]
     # Longest first, so that a suffix can't hide a longer one that ends with it.
     ordered = sorted((s.lower() for s in suffixes if s), key=len, reverse=True)
+    removed = []
     while True:
         for suffix in ordered:
             # A name that is nothing but a suffix is kept.
             if len(base) > len(suffix) and base.lower().endswith(suffix):
                 base = base[:-len(suffix)]
+                removed.append(suffix)
                 break
         else:
-            return base + number
+            return base + number, removed
+
+
+def strip_suffixes(name, suffixes):
+    """The name without the suffixes, see split_suffixes()."""
+    return split_suffixes(name, suffixes)[0]
 
 
 def draw_settings(layout, prefs):

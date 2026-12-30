@@ -6,12 +6,13 @@ import os
 import re
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
-from bpy.types import Operator, Panel
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
+                       IntProperty, StringProperty)
+from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
 from . import PANEL_CATEGORY
-from .name_suffixes import active_suffixes, strip_suffixes
+from .name_suffixes import active_suffixes, split_suffixes
 
 ADDON = __package__.rpartition(".")[0]
 
@@ -156,8 +157,83 @@ def _default_preset_enum(op_id, name_prop, label):
     )
 
 
+def _update_rule(_self, context):
+    context.preferences.is_dirty = True  # save the rules with the preferences
+
+
+class BatchExportSuffixRule(PropertyGroup):
+    """How the files of objects with a certain name suffix are named."""
+
+    object_suffix: StringProperty(
+        name="Object Suffix", update=_update_rule,
+        description="The rule applies to objects whose name ends with this, e.g. '-col'. "
+                    "It is left out of the file name",
+    )
+    file_suffix: StringProperty(
+        name="File Suffix", update=_update_rule,
+        description="Added to the file name instead. Leave empty for the plain name",
+    )
+    create_copy: BoolProperty(
+        name="Create Copy", update=_update_rule,
+        description="Export the object a second time, to a file with the copy suffix",
+    )
+    copy_suffix: StringProperty(
+        name="Copy Suffix", update=_update_rule,
+        description="Added to the file name of the copy",
+    )
+
+
+# object_suffix, file_suffix, create_copy, copy_suffix
+_DEFAULT_RULES = (
+    ("-col", "", True, "_col"),
+    ("-colonly", "_col", False, ""),
+)
+
+
+def add_default_rules(prefs):
+    """Fill in the default rules once, so that deleted ones don't come back."""
+    if prefs.export_rules_initialized:
+        return
+    for object_suffix, file_suffix, create_copy, copy_suffix in _DEFAULT_RULES:
+        rule = prefs.export_suffix_rules.add()
+        rule.object_suffix = object_suffix
+        rule.file_suffix = file_suffix
+        rule.create_copy = create_copy
+        rule.copy_suffix = copy_suffix
+    prefs.export_rules_initialized = True
+
+
+class PREFERENCES_OT_batch_export_rule_add(Operator):
+    """Add a file name rule"""
+    bl_idname = "preferences.batch_export_rule_add"
+    bl_label = "Add Rule"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        context.preferences.addons[ADDON].preferences.export_suffix_rules.add()
+        context.preferences.is_dirty = True
+        return {'FINISHED'}
+
+
+class PREFERENCES_OT_batch_export_rule_remove(Operator):
+    """Remove this file name rule"""
+    bl_idname = "preferences.batch_export_rule_remove"
+    bl_label = "Remove Rule"
+    bl_options = {'INTERNAL'}
+
+    index: IntProperty()
+
+    def execute(self, context):
+        context.preferences.addons[ADDON].preferences.export_suffix_rules.remove(self.index)
+        context.preferences.is_dirty = True
+        return {'FINISHED'}
+
+
 class BatchExportPreferences:
     """Mixed into the add-on preferences."""
+
+    export_suffix_rules: CollectionProperty(type=BatchExportSuffixRule)
+    export_rules_initialized: BoolProperty(options={'HIDDEN'})
 
     export_fbx_preset_name: StringProperty(options={'HIDDEN'})
     export_gltf_preset_name: StringProperty(options={'HIDDEN'})
@@ -174,6 +250,25 @@ def draw_settings(layout, prefs):
         name = getattr(prefs, prop + "_name")
         if name and name not in _preset_files(op_id):
             layout.label(text=f"Preset '{name}' no longer exists", icon='ERROR')
+
+    layout.label(text="File Name Rules (Split By Object):")
+    column = layout.column(align=True)
+    if prefs.export_suffix_rules:
+        row = column.row(align=True)
+        for text in ("Object Suffix", "File Suffix", "Create Copy", "Copy Suffix"):
+            row.label(text=text)
+        row.label(text="", icon='BLANK1')
+    for i, rule in enumerate(prefs.export_suffix_rules):
+        row = column.row(align=True)
+        row.prop(rule, "object_suffix", text="")
+        row.prop(rule, "file_suffix", text="")
+        row.prop(rule, "create_copy", text="Copy", toggle=True)
+        sub = row.row(align=True)
+        sub.active = rule.create_copy
+        sub.prop(rule, "copy_suffix", text="")
+        row.operator(PREFERENCES_OT_batch_export_rule_remove.bl_idname,
+                     text="", icon='X').index = i
+    column.operator(PREFERENCES_OT_batch_export_rule_add.bl_idname, icon='ADD')
 
 
 # --------------------------------------------------------------------------
@@ -252,6 +347,11 @@ class BatchExportBase:
                     "'Cube-col' is saved as 'Cube'. Objects keep their names. "
                     "The suffixes are set in the add-on preferences",
     )
+    use_suffix_rules: BoolProperty(
+        name="File Name Rules", default=True,
+        description="Name files by the suffix of the object, e.g. save 'Cube-col' as both "
+                    "'Cube' and 'Cube_col'. The rules are set in the add-on preferences",
+    )
     name_prefix: StringProperty(name="Prefix", default="")
     name_suffix: StringProperty(name="Suffix", default="")
 
@@ -306,6 +406,7 @@ class BatchExportBase:
         else:
             box.prop(self, "include_children")
             box.prop(self, "strip_suffixes")
+            box.prop(self, "use_suffix_rules")
             box.prop(self, "use_collection_folders")
         box.prop(self, "use_file_folders")
         box.prop(self, "only_selected")
@@ -379,14 +480,31 @@ class BatchExportBase:
                 jobs.append((context.scene.name, loose, None))
         return jobs
 
-    def strip_job_names(self, context, jobs):
-        """Remove engine suffixes from the file names. Names that had none go first:
-        if both 'Cube' and 'Cube-col' are exported, 'Cube' gets the plain name."""
-        suffixes = active_suffixes(context)
+    def name_jobs(self, context, jobs):
+        """Apply the engine suffix options to the file names. Returns a list of
+        (file_name, [objects], offset_or_None, [file_suffixes]), with one file to write
+        per file suffix. Names that had no suffix go first: if both 'Cube' and
+        'Cube-col' are exported, 'Cube' gets the plain name."""
+        suffixes, rules = [], {}
+        if self.batch_mode == 'OBJECT':
+            if self.strip_suffixes:
+                suffixes.extend(active_suffixes(context))
+            if self.use_suffix_rules:
+                prefs = context.preferences.addons[ADDON].preferences
+                for rule in prefs.export_suffix_rules:
+                    key = rule.object_suffix.strip().lower()
+                    if key:
+                        rules.setdefault(key, rule)
+                suffixes.extend(rules)
+
         intact, stripped = [], []
         for name, objs, offset in jobs:
-            new_name = strip_suffixes(name, suffixes)
-            (intact if new_name == name else stripped).append((new_name, objs, offset))
+            new_name, removed = split_suffixes(name, suffixes)
+            rule = next((rules[s] for s in removed if s in rules), None)
+            file_suffixes = [rule.file_suffix if rule else ""]
+            if rule and rule.create_copy:
+                file_suffixes.append(rule.copy_suffix)
+            (stripped if removed else intact).append((new_name, objs, offset, file_suffixes))
         return intact + stripped
 
     # -- Run ---------------------------------------------------------------
@@ -454,8 +572,7 @@ class BatchExportBase:
         if not jobs:
             self.report({'WARNING'}, "Nothing to export")
             return {'CANCELLED'}
-        if self.batch_mode == 'OBJECT' and self.strip_suffixes:
-            jobs = self.strip_job_names(context, jobs)
+        jobs = self.name_jobs(context, jobs)
         folders = {}
         if self.batch_mode == 'OBJECT' and self.use_collection_folders:
             folders = collection_folders(context.view_layer)
@@ -472,30 +589,37 @@ class BatchExportBase:
         wm = context.window_manager
         wm.progress_begin(0, len(jobs))
         try:
-            for i, (name, objs, offset) in enumerate(jobs):
+            for i, (name, objs, offset, file_suffixes) in enumerate(jobs):
                 # A hierarchy goes to the folder of its root, the first object.
                 folder = os.path.join(directory, folders.get(objs[0], ""))
                 base = safe_filename(f"{self.name_prefix}{name}{self.name_suffix}")
                 stem, n = base, 1
                 while True:
-                    file_folder = os.path.join(folder, stem) if self.use_file_folders else folder
-                    path = os.path.join(file_folder, stem + ext)
-                    if path.lower() not in used_paths:
+                    # Lower case path -> path. An object and its copy get the same
+                    # number, and are one file if their names are equal.
+                    paths = {}
+                    for file_suffix in file_suffixes:
+                        file_name = safe_filename(stem + file_suffix)
+                        file_folder = os.path.join(folder, file_name) if self.use_file_folders else folder
+                        path = os.path.join(file_folder, file_name + ext)
+                        paths.setdefault(path.lower(), path)
+                    if used_paths.isdisjoint(paths):
                         break
                     stem = f"{base}_{n}"
                     n += 1
-                used_paths.add(path.lower())
-                try:
-                    os.makedirs(file_folder, exist_ok=True)
-                    note = self._export_one(context, path, objs, offset, kwargs)
-                    if note and note.startswith("nothing"):
-                        problems.append(f"{name}: {note}")
-                    else:
-                        written += 1
-                        if note:
+                used_paths.update(paths)
+                for path in paths.values():
+                    try:
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        note = self._export_one(context, path, objs, offset, kwargs)
+                        if note and note.startswith("nothing"):
                             problems.append(f"{name}: {note}")
-                except (RuntimeError, OSError) as exc:
-                    problems.append(f"{name}: {exc}")
+                        else:
+                            written += 1
+                            if note:
+                                problems.append(f"{name}: {note}")
+                    except (RuntimeError, OSError) as exc:
+                        problems.append(f"{name}: {exc}")
                 wm.progress_update(i + 1)
         finally:
             wm.progress_end()
@@ -671,7 +795,9 @@ class VIEW3D_PT_batch_export(Panel):
         col.operator(EXPORT_SCENE_OT_batch_gltf.bl_idname, icon='EXPORT')
 
 
-classes = (EXPORT_SCENE_OT_batch_fbx, EXPORT_SCENE_OT_batch_gltf, VIEW3D_PT_batch_export)
+# BatchExportSuffixRule is registered together with the add-on preferences.
+classes = (PREFERENCES_OT_batch_export_rule_add, PREFERENCES_OT_batch_export_rule_remove,
+           EXPORT_SCENE_OT_batch_fbx, EXPORT_SCENE_OT_batch_gltf, VIEW3D_PT_batch_export)
 
 
 def register():

@@ -89,11 +89,16 @@ class ToolsetPreferences(batch_export.BatchExportPreferences,
 
 
 def register():
+    # The preferences refer to this class, so it is needed even if the tool is off.
+    bpy.utils.register_class(batch_export.BatchExportSuffixRule)
     bpy.utils.register_class(ToolsetPreferences)
-    _update_tools(bpy.context.preferences.addons[__package__].preferences, None)
+    prefs = bpy.context.preferences.addons[__package__].preferences
+    batch_export.add_default_rules(prefs)
+    _update_tools(prefs, None)
 
 
 def unregister():
     for switch in reversed(list(_active)):
         _disable(switch)
     bpy.utils.unregister_class(ToolsetPreferences)
+    bpy.utils.unregister_class(batch_export.BatchExportSuffixRule)

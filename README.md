@@ -23,6 +23,8 @@ dialog:
   [engine suffixes](#engine-suffixes) out of the file names, so `Cube-colonly`
   is saved as `Cube.fbx`. If `Cube` is exported too, it gets the plain name and
   the other file becomes `Cube_1.fbx`. Objects inside the files keep their names.
+- **File Name Rules**: when splitting by object, name files by the suffix of the
+  object, see [below](#file-name-rules).
 - **Collection Folders**: when splitting by object, put each file in a folder
   named after the object's collection. Nested collections make nested folders.
   Objects outside of any collection go directly to the chosen folder, and an
@@ -40,6 +42,25 @@ All options of the dialog can be saved with the preset menu at its top. One of
 these presets can be made the default for FBX and one for glTF in
 **Preferences > Add-ons > Asset Toolset**. It is applied each time the dialog
 opens, except for the folder. Without a default, the options used last are kept.
+
+#### File name rules
+
+Rules choose the file names for objects with a certain name suffix, and can
+export the object to a second file. Edit them in **Preferences > Add-ons > Asset
+Toolset**. The default rules are:
+
+| Object Suffix | File Suffix | Create Copy | Copy Suffix | `Cube` + suffix is saved as |
+| ------------- | ----------- | ----------- | ----------- | --------------------------- |
+| `-col`        |             | yes         | `_col`      | `Cube.fbx`, `Cube_col.fbx`  |
+| `-colonly`    | `_col`      | no          |             | `Cube_col.fbx`              |
+
+Objects without a matching rule are named as usual. The object suffix is always
+left out of the file name, even with **Strip Engine Suffixes** off. Both files
+have the same content, and objects inside them keep their names. With **Keep
+Hierarchies**, the name of the top-level object counts.
+
+If a name is taken, the file and its copy get the same number: with a separate
+`Cube` in the scene, `Cube-col` gives `Cube_1.fbx` and `Cube_1_col.fbx`.
 
 ### Mesh Name Sync
 
